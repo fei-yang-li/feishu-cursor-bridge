@@ -17,7 +17,7 @@ from typing import Dict, Optional
 
 import lark_oapi as lark
 
-from . import cards, lark_patch
+from . import cards, lark_patch, model_presets
 from .agent_runner import AgentRunner
 from .approval import ApprovalBroker
 from .config import load_config
@@ -250,10 +250,24 @@ class Bridge:
             mode = cmd[1:]
             self.sessions.set_mode(chat_id, mode)
             self.feishu.send_text(chat_id, f"✅ 审批模式已设为 `{mode}`。")
+        elif cmd in ("/model_names", "/models", "/model_name"):
+            cur = self.sessions.get_model(chat_id) or self.config.cursor_model
+            self.feishu.send_text(chat_id, model_presets.list_text(cur))
         elif cmd == "/model":
-            model = parts[1] if len(parts) > 1 else ""
-            self.sessions.set_model(chat_id, model)
-            self.feishu.send_text(chat_id, f"✅ 模型已设为 `{model or '(默认)'}`。")
+            if len(parts) > 1:
+                model_id = model_presets.resolve(parts[1])
+                self.sessions.set_model(chat_id, model_id)
+                self.feishu.send_text(
+                    chat_id,
+                    f"✅ 模型已设为 {model_presets.display_for(model_id)}（`{model_id}`）。",
+                )
+            else:
+                cur = self.sessions.get_model(chat_id) or self.config.cursor_model
+                self.feishu.send_text(
+                    chat_id,
+                    f"当前模型：{model_presets.display_for(cur)}。\n"
+                    "发送 /model_names 查看可选，或 /model <名称|ID> 设置。",
+                )
         else:
             self.feishu.send_text(chat_id, "未知指令。发送 /help 查看可用指令。")
 
