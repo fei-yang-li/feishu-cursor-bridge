@@ -23,7 +23,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Dict, Optional
 
-from . import cards
+from . import cards, ipc
 
 log = logging.getLogger("feishu_bridge.approval")
 
@@ -100,48 +100,33 @@ class _Handler(socketserver.StreamRequestHandler):
             pass
 
 
-class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    daemon_threads = True
-    allow_reuse_address = True
-
-
 class ApprovalBroker:
     def __init__(self, sock_path: str, feishu, sessions, config):
+        # ``sock_path`` is the requested endpoint (a Unix socket path on POSIX,
+        # or a ``tcp://host:port`` string on Windows). ``endpoint`` holds the
+        # resolved value (with the real port filled in) after ``start``.
         self.sock_path = sock_path
+        self.endpoint = sock_path
         self.feishu = feishu
         self.sessions = sessions
         self.config = config
         self._lock = threading.RLock()
         self._by_token: Dict[str, PendingApproval] = {}
         self._by_chat: Dict[str, PendingApproval] = {}
-        self._server: Optional[_Server] = None
+        self._server: Optional[socketserver.BaseServer] = None
 
     # -- lifecycle ----------------------------------------------------------
     def start(self) -> None:
-        if os.path.exists(self.sock_path):
-            try:
-                os.unlink(self.sock_path)
-            except OSError:
-                pass
-        os.makedirs(os.path.dirname(self.sock_path) or ".", exist_ok=True)
-        self._server = _Server(self.sock_path, _Handler)
+        self._server, self.endpoint = ipc.make_server(self.sock_path, _Handler)
         self._server.broker = self  # type: ignore[attr-defined]
-        try:
-            os.chmod(self.sock_path, 0o600)
-        except OSError:
-            pass
         threading.Thread(target=self._server.serve_forever, name="approval-broker", daemon=True).start()
-        log.info("approval broker listening on %s", self.sock_path)
+        log.info("approval broker listening on %s", self.endpoint)
 
     def stop(self) -> None:
         if self._server:
             self._server.shutdown()
             self._server.server_close()
-        if os.path.exists(self.sock_path):
-            try:
-                os.unlink(self.sock_path)
-            except OSError:
-                pass
+        ipc.cleanup_endpoint(self.endpoint)
 
     # -- request handling ---------------------------------------------------
     def handle_request(self, req: dict) -> dict:

@@ -12,17 +12,38 @@ Behaviour:
     socket and return its decision. The broker applies the smart policy and,
     when needed, asks you on Feishu and blocks until you answer.
 
-Reads JSON on stdin, writes a decision JSON on stdout. Stdlib only; portable.
+Reads JSON on stdin, writes a decision JSON on stdout. Stdlib only; portable
+across Linux, macOS and Windows.
+
+The bridge tells us where the approval broker listens via FEISHU_BRIDGE_SOCK:
+  * a bare filesystem path  -> AF_UNIX stream socket (Linux/macOS)
+  * "tcp://host:port"        -> AF_INET loopback socket (Windows)
 """
 import json
 import os
 import socket
 import sys
 
+_TCP_SCHEME = "tcp://"
+
 
 def _emit(obj):
     sys.stdout.write(json.dumps(obj))
     sys.stdout.flush()
+
+
+def _connect(endpoint, timeout):
+    if endpoint.startswith(_TCP_SCHEME):
+        hostport = endpoint[len(_TCP_SCHEME):]
+        host, _, port = hostport.rpartition(":")
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.settimeout(timeout)
+        s.connect((host or "127.0.0.1", int(port)))
+        return s
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    s.connect(endpoint)
+    return s
 
 
 def main():
@@ -55,9 +76,7 @@ def main():
     }
 
     try:
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.settimeout(timeout)
-        s.connect(sock_path)
+        s = _connect(sock_path, timeout)
         s.sendall((json.dumps(request) + "\n").encode("utf-8"))
         buf = b""
         while not buf.endswith(b"\n"):

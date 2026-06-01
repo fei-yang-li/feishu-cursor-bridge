@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional
 
+from . import ipc
+
 PACKAGE_DIR = Path(__file__).resolve().parent
 LEGACY_ENV = PACKAGE_DIR / ".env"
 LEGACY_STATE = PACKAGE_DIR / ".state"
@@ -137,9 +139,10 @@ def load_config(env_file: Optional[str] = None) -> Config:
         default_state = str(home / "state")
     state_dir = os.environ.get("BRIDGE_STATE_DIR", default_state)
 
-    default_sock = os.path.join(
-        os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "feishu_cursor_bridge.sock"
-    )
+    # IPC endpoint for the approval broker <-> hook channel. On POSIX this is a
+    # Unix-domain-socket path; on Windows it is a ``tcp://host:port`` string
+    # (resolved to a real port at broker start). See ``ipc.py``.
+    default_sock = ipc.default_endpoint()
 
     workspace = os.environ.get("BRIDGE_WORKSPACE", "").strip() or os.getcwd()
 

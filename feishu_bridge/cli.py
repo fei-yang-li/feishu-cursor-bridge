@@ -21,11 +21,38 @@ import sys
 import urllib.request
 from pathlib import Path
 
-from . import __version__, config as cfgmod, daemon, hooks_install
+from . import __version__, config as cfgmod, daemon, hooks_install, ipc
 
-C_OK = "\033[32m✓\033[0m"
-C_NO = "\033[31m✗\033[0m"
-C_WARN = "\033[33m!\033[0m"
+
+def _enable_ansi() -> bool:
+    """Best-effort enable of ANSI color on the current terminal.
+
+    Modern terminals (incl. Windows Terminal / recent Windows 10+ consoles)
+    support ANSI escapes; older Windows consoles need VT processing turned on.
+    Returns whether colored output should be used.
+    """
+    if not sys.stdout.isatty():
+        return False
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
+        handle = kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
+        mode = ctypes.c_ulong()
+        if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            return False
+        return bool(kernel32.SetConsoleMode(handle, mode.value | ENABLE_VIRTUAL_TERMINAL_PROCESSING))
+    except Exception:
+        return False
+
+
+_COLOR = _enable_ansi()
+C_OK = "\033[32m✓\033[0m" if _COLOR else "[OK]"
+C_NO = "\033[31m✗\033[0m" if _COLOR else "[X]"
+C_WARN = "\033[33m!\033[0m" if _COLOR else "[!]"
 
 
 def _eprint(*a):
@@ -57,13 +84,23 @@ def _check_feishu(app_id: str, app_secret: str, domain: str):
         return False, str(exc)
 
 
-def _check_cursor(api_key: str):
+def _cursor_agent_argv():
+    """Runnable argv prefix for cursor-agent (handles Windows .cmd/.bat)."""
     exe = shutil.which("cursor-agent")
     if not exe:
+        return None
+    if os.name == "nt" and exe.lower().endswith((".cmd", ".bat")):
+        return ["cmd", "/c", exe]
+    return [exe]
+
+
+def _check_cursor(api_key: str):
+    argv = _cursor_agent_argv()
+    if not argv:
         return False, "cursor-agent not found on PATH"
     env = dict(os.environ, CURSOR_API_KEY=api_key)
     try:
-        p = subprocess.run([exe, "--list-models"], env=env, capture_output=True, text=True, timeout=30)
+        p = subprocess.run(argv + ["--list-models"], env=env, capture_output=True, text=True, timeout=30)
     except Exception as exc:
         return False, str(exc)
     if p.returncode == 0 and "auto" in p.stdout:
@@ -272,14 +309,37 @@ def cmd_logs(args) -> int:
         print(f"(no log yet at {log})")
         return 0
     if args.follow:
-        try:
-            subprocess.run(["tail", "-n", str(args.lines), "-f", str(log)])
-        except KeyboardInterrupt:
-            pass
+        _follow(log, args.lines)
         return 0
     lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
     print("\n".join(lines[-args.lines:]))
     return 0
+
+
+def _follow(log: Path, lines: int) -> None:
+    """Portable ``tail -f``: print the last ``lines`` then stream new content.
+
+    Implemented in pure Python so it works identically on Linux, macOS and
+    Windows (which has no ``tail``).
+    """
+    import time
+
+    with open(log, "r", encoding="utf-8", errors="replace") as f:
+        existing = f.readlines()
+        tail = existing[-lines:] if lines > 0 else existing
+        sys.stdout.write("".join(tail))
+        sys.stdout.flush()
+        f.seek(0, os.SEEK_END)
+        try:
+            while True:
+                chunk = f.read()
+                if chunk:
+                    sys.stdout.write(chunk)
+                    sys.stdout.flush()
+                else:
+                    time.sleep(0.5)
+        except KeyboardInterrupt:
+            pass
 
 
 def cmd_doctor(args) -> int:
@@ -315,8 +375,12 @@ def cmd_doctor(args) -> int:
     ws_ok = bool(cfg.workspace) and Path(cfg.workspace).is_dir()
     checks.append((ws_ok, "workspace dir", cfg.workspace))
 
-    sock_dir = Path(cfg.sock_path).parent
-    checks.append((os.access(sock_dir, os.W_OK), "socket dir writable", str(sock_dir)))
+    if ipc.is_tcp_endpoint(cfg.sock_path):
+        # Windows uses a loopback TCP endpoint; no directory to check.
+        checks.append((True, "approval IPC endpoint", f"{cfg.sock_path} (loopback TCP)"))
+    else:
+        sock_dir = Path(cfg.sock_path).parent
+        checks.append((os.access(sock_dir, os.W_OK), "socket dir writable", str(sock_dir)))
 
     print(f"feishu-cursor v{__version__}  (home: {cfg.home})\n")
     all_ok = True
@@ -334,12 +398,12 @@ def cmd_doctor(args) -> int:
 
 def cmd_models(args) -> int:
     cfg = cfgmod.load_config()
-    exe = shutil.which("cursor-agent")
-    if not exe:
+    argv = _cursor_agent_argv()
+    if not argv:
         _eprint("cursor-agent not found on PATH")
         return 1
     env = dict(os.environ, CURSOR_API_KEY=cfg.cursor_api_key)
-    return subprocess.run([exe, "--list-models"], env=env).returncode
+    return subprocess.run(argv + ["--list-models"], env=env).returncode
 
 
 # --------------------------------------------------------------------------

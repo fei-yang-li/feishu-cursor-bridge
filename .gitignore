@@ -1,0 +1,19 @@
+# Python build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+build/
+dist/
+.eggs/
+
+# Local config / state (contains secrets)
+.env
+*.env
+!example.env
+.state/
+
+# Virtual environments
+.venv/
+venv/
+env/

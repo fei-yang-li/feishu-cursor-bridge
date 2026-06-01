@@ -6,10 +6,8 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import queue
 import re
-import signal
 import threading
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
@@ -17,7 +15,7 @@ from typing import Dict, Optional
 
 import lark_oapi as lark
 
-from . import cards, lark_patch, model_presets
+from . import cards, lark_patch, model_presets, proc
 from .agent_runner import AgentRunner
 from .approval import ApprovalBroker
 from .config import load_config
@@ -56,11 +54,10 @@ class ChatWorker:
 
     def cancel(self) -> bool:
         with self._proc_lock:
-            proc = self._proc
-        if proc and proc.poll() is None:
+            process = self._proc
+        if process and process.poll() is None:
             try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-                return True
+                return proc.terminate_process(process)
             except Exception:
                 log.exception("failed to terminate agent process")
         return False
@@ -330,6 +327,9 @@ def main():
     sessions = SessionStore(config.state_dir, config.default_perm_mode)
     broker = ApprovalBroker(config.sock_path, feishu, sessions, config)
     broker.start()
+    # The broker may resolve an ephemeral endpoint (e.g. a real TCP port on
+    # Windows). Advertise the concrete endpoint to the hook via the runner.
+    config.sock_path = broker.endpoint
     runner = AgentRunner(config, sessions)
     bridge = Bridge(config, feishu, sessions, broker, runner)
 
