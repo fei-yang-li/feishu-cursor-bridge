@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "feishu-cursor-bridge"
+version = "0.1.0"
+description = "Drive a headless cursor-agent from Feishu (Lark): chat-driven coding with approvals over a long connection."
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+  "lark-oapi>=1.6.0",
+  "python-dotenv>=1.0.0",
+]
+
+[project.scripts]
+feishu-cursor = "feishu_bridge.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["feishu_bridge*"]
+
+[tool.setuptools.package-data]
+"feishu_bridge" = ["assets/*"]

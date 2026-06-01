@@ -1,0 +1,7 @@
+# Feishu (Lark) open platform SDK with long-connection (WebSocket) support.
+# 1.6.7 is already installed on this machine; pin a floor that has ws.Client.
+lark-oapi>=1.6.0
+
+# Optional: load configuration from a .env file. The bridge also works without
+# it (plain environment variables), but this makes local setup convenient.
+python-dotenv>=1.0.0
