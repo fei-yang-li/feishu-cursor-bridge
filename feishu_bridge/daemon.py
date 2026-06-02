@@ -6,12 +6,12 @@ running and restarts it on exit. No systemd required; portable across machines.
 from __future__ import annotations
 
 import os
-import signal
 import subprocess
 import sys
 import time
 from pathlib import Path
 
+from . import proc
 from .config import Config
 
 
@@ -42,13 +42,7 @@ def _read_pid(p: Path):
 
 
 def _alive(pid) -> bool:
-    if not pid:
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
+    return proc.pid_alive(pid)
 
 
 def _child_env(cfg: Config) -> dict:
@@ -68,17 +62,17 @@ def start(cfg: Config):
         return False, _read_pid(supervisor_pidfile(cfg))
     log = daemon_log(cfg)
     logf = open(log, "a", encoding="utf-8")
-    proc = subprocess.Popen(
+    child = subprocess.Popen(
         [sys.executable, "-m", "feishu_bridge", "_supervise"],
         stdout=logf,
         stderr=logf,
         stdin=subprocess.DEVNULL,
-        start_new_session=True,
         cwd=cfg.workspace or None,
         env=_child_env(cfg),
+        **proc.detached_kwargs(),
     )
-    supervisor_pidfile(cfg).write_text(str(proc.pid))
-    return True, proc.pid
+    supervisor_pidfile(cfg).write_text(str(child.pid))
+    return True, child.pid
 
 
 _STOP = False
@@ -91,8 +85,7 @@ def supervise(cfg: Config) -> int:
         global _STOP
         _STOP = True
 
-    signal.signal(signal.SIGTERM, _handle)
-    signal.signal(signal.SIGINT, _handle)
+    proc.install_signal_handlers(_handle)
 
     while not _STOP:
         child = subprocess.Popen(
@@ -100,6 +93,7 @@ def supervise(cfg: Config) -> int:
             stdin=subprocess.DEVNULL,
             cwd=cfg.workspace or None,
             env=_child_env(cfg),
+            **proc.group_kwargs(),
         )
         bridge_pidfile(cfg).write_text(str(child.pid))
         while True:
@@ -108,11 +102,7 @@ def supervise(cfg: Config) -> int:
                 break
             except subprocess.TimeoutExpired:
                 if _STOP:
-                    child.terminate()
-                    try:
-                        child.wait(10)
-                    except Exception:
-                        child.kill()
+                    proc.terminate_process(child)
                     break
         if _STOP:
             break
@@ -128,7 +118,11 @@ def supervise(cfg: Config) -> int:
 
 def stop(cfg: Config) -> bool:
     pid = _read_pid(supervisor_pidfile(cfg))
+    bridge_pid = _read_pid(bridge_pidfile(cfg))
     if not _alive(pid):
+        # Supervisor gone but a bridge child may linger; clean it up too.
+        if _alive(bridge_pid):
+            proc.terminate_pid(bridge_pid)
         for f in (supervisor_pidfile(cfg), bridge_pidfile(cfg)):
             try:
                 f.unlink()
@@ -136,22 +130,10 @@ def stop(cfg: Config) -> bool:
                 pass
         return False
 
-    def _signal_group(sig):
-        try:
-            os.killpg(os.getpgid(pid), sig)
-        except Exception:
-            try:
-                os.kill(pid, sig)
-            except Exception:
-                pass
-
-    _signal_group(signal.SIGTERM)
-    for _ in range(30):
-        if not _alive(pid):
-            break
-        time.sleep(0.5)
-    if _alive(pid):
-        _signal_group(signal.SIGKILL)
+    proc.terminate_pid(pid)
+    # The supervisor normally tears its child down, but make sure.
+    if _alive(bridge_pid):
+        proc.terminate_pid(bridge_pid)
     for f in (supervisor_pidfile(cfg), bridge_pidfile(cfg)):
         try:
             f.unlink()

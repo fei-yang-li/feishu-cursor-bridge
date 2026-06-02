@@ -10,12 +10,14 @@ import json
 import logging
 import os
 import re
-import signal
+import shutil
 import subprocess
 import threading
 import time
 from pathlib import Path
 from typing import Callable, Optional
+
+from . import proc
 
 log = logging.getLogger("feishu_bridge.agent_runner")
 
@@ -74,6 +76,21 @@ class AgentRunner:
         self.log_dir = Path(config.state_dir) / "logs"
         self.log_dir.mkdir(parents=True, exist_ok=True)
 
+    # -- executable resolution ---------------------------------------------
+    def _agent_argv(self) -> list:
+        """Resolve cursor-agent into a runnable argv prefix.
+
+        On Windows the launcher is typically ``cursor-agent.cmd``/``.exe`` and
+        bare ``Popen("cursor-agent")`` (CreateProcess) won't find it, so we
+        resolve the full path via PATH/PATHEXT. Batch launchers (``.cmd`` /
+        ``.bat``) additionally need ``cmd /c`` because CreateProcess cannot run
+        them directly. On POSIX a bare name is fine (PATH lookup handles it).
+        """
+        exe = shutil.which("cursor-agent") or "cursor-agent"
+        if os.name == "nt" and exe.lower().endswith((".cmd", ".bat")):
+            return ["cmd", "/c", exe]
+        return [exe]
+
     # -- environment --------------------------------------------------------
     def _agent_env(self, chat_id: str) -> dict:
         env = dict(os.environ)
@@ -93,8 +110,8 @@ class AgentRunner:
         if existing:
             return existing
         try:
-            proc = subprocess.run(
-                ["cursor-agent", "create-chat"],
+            result = subprocess.run(
+                self._agent_argv() + ["create-chat"],
                 cwd=self.config.workspace,
                 env=self._agent_env(chat_id),
                 capture_output=True,
@@ -104,9 +121,9 @@ class AgentRunner:
         except Exception as exc:
             log.warning("create-chat failed: %s", exc)
             return None
-        out = _strip_ansi((proc.stdout or "").strip())
-        if proc.returncode != 0 or not out:
-            log.warning("create-chat returncode=%s out=%r err=%r", proc.returncode, out, proc.stderr)
+        out = _strip_ansi((result.stdout or "").strip())
+        if result.returncode != 0 or not out:
+            log.warning("create-chat returncode=%s out=%r err=%r", result.returncode, out, result.stderr)
             return None
         cursor_chat_id = out.splitlines()[-1].strip()
         self.sessions.set_cursor_chat(chat_id, cursor_chat_id)
@@ -118,8 +135,7 @@ class AgentRunner:
 
     # -- run ----------------------------------------------------------------
     def build_cmd(self, chat_id: str, cursor_chat_id: Optional[str], prompt: str):
-        cmd = [
-            "cursor-agent",
+        cmd = self._agent_argv() + [
             "-p",
             "--output-format",
             "stream-json",
@@ -152,7 +168,7 @@ class AgentRunner:
         debug = open(debug_path, "w", encoding="utf-8")
 
         try:
-            proc = subprocess.Popen(
+            process = subprocess.Popen(
                 cmd,
                 cwd=self.config.workspace,
                 env=env,
@@ -160,7 +176,7 @@ class AgentRunner:
                 stderr=subprocess.PIPE,
                 text=True,
                 bufsize=1,
-                start_new_session=True,
+                **proc.group_kwargs(),
             )
         except Exception as exc:
             post(f"❌ 启动 cursor-agent 失败: {exc}")
@@ -168,12 +184,12 @@ class AgentRunner:
             proc_sink(None)
             return
 
-        proc_sink(proc)
+        proc_sink(process)
         # Drain stderr in the background (and capture for diagnostics).
         stderr_lines: list = []
 
         def _drain_stderr():
-            for ln in proc.stderr:  # type: ignore[union-attr]
+            for ln in process.stderr:  # type: ignore[union-attr]
                 stderr_lines.append(ln)
                 debug.write("STDERR " + ln)
 
@@ -181,7 +197,7 @@ class AgentRunner:
 
         state = _StreamState(post, self.config.post_tool_calls)
         try:
-            for raw in proc.stdout:  # type: ignore[union-attr]
+            for raw in process.stdout:  # type: ignore[union-attr]
                 debug.write(raw if raw.endswith("\n") else raw + "\n")
                 line = raw.strip()
                 if not line:
@@ -195,14 +211,14 @@ class AgentRunner:
                 except Exception:
                     log.exception("error handling stream event")
         finally:
-            proc.wait()
+            process.wait()
             state.flush_assistant()
             debug.close()
             proc_sink(None)
 
-        if proc.returncode not in (0, None) and not state.saw_result:
+        if process.returncode not in (0, None) and not state.saw_result:
             err = _strip_ansi("".join(stderr_lines))[-1200:]
-            post(f"⚠️ 运行结束（退出码 {proc.returncode}）。\n{err}".strip())
+            post(f"⚠️ 运行结束（退出码 {process.returncode}）。\n{err}".strip())
 
         if post_image and getattr(self.config, "send_images", False):
             try:

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import sys
 from pathlib import Path
 from typing import Tuple
 
@@ -44,7 +45,11 @@ def install_hooks() -> Tuple[Path, Path]:
 
     script_path = hooks_subdir / "bridge_approve.py"
     script_path.write_text(_asset_text(), encoding="utf-8")
-    script_path.chmod(script_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    try:
+        script_path.chmod(script_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    except OSError:
+        # No-op / unsupported on some filesystems (e.g. Windows); harmless.
+        pass
 
     hooks_json = cdir / "hooks.json"
     data = {"version": 1, "hooks": {}}
@@ -56,7 +61,10 @@ def install_hooks() -> Tuple[Path, Path]:
     data.setdefault("version", 1)
     hooks = data.setdefault("hooks", {})
 
-    command = f"python3 {script_path}"
+    # Use the interpreter running the installer (works on Windows where there
+    # is no ``python3``), quoting to tolerate spaces in the paths.
+    interpreter = sys.executable or ("python" if os.name == "nt" else "python3")
+    command = f'"{interpreter}" "{script_path}"'
     for event, extra in HOOK_EVENTS.items():
         entries = hooks.setdefault(event, [])
         if not isinstance(entries, list):

@@ -179,7 +179,39 @@ feishu-cursor start
 
 ---
 
-## 8. 排错
+## 8. 在 Windows 上运行
+
+本项目同时兼容 **Windows / macOS / Linux**，命令与配置完全一致：
+
+```powershell
+# PowerShell（Windows 10+，Python ≥ 3.9）
+pip install .
+feishu-cursor init       # 交互式：填凭证 + 安装钩子 + 自检
+feishu-cursor start      # 后台常驻
+feishu-cursor status
+feishu-cursor logs -f
+feishu-cursor stop
+```
+
+跨平台细节（均自动处理，无需额外配置）：
+
+- **审批通道**：Unix/macOS 用 Unix domain socket；Windows 自动改用本机回环
+  TCP（`tcp://127.0.0.1:<随机端口>`，仅监听 `127.0.0.1`，不对外暴露）。
+- **后台守护 / 进程管理**：Unix 用进程组 + POSIX 信号；Windows 用
+  `CREATE_NEW_PROCESS_GROUP` / `DETACHED_PROCESS` 启动、`taskkill /T` 结束整棵进程树，
+  `feishu-cursor stop` / `/stop` 中断同样可用。
+- **审批钩子**：安装到 `%USERPROFILE%\.cursor\`，`hooks.json` 中用当前 Python 解释器
+  绝对路径调用（不再依赖 `python3`）。
+- **日志跟随**：`feishu-cursor logs -f` 内置纯 Python 实现，无需 `tail`。
+- **cursor-agent**：自动通过 `PATH`/`PATHEXT` 解析 `.exe`/`.cmd` 启动器。
+- **彩色输出**：建议使用 Windows Terminal；老式控制台会自动回退为无色标记。
+
+提示：Windows 上请确保 `cursor-agent`（Cursor CLI）已加入 `PATH`，用
+`feishu-cursor doctor` 自检即可看到是否就绪。
+
+---
+
+## 9. 排错
 
 先跑 `feishu-cursor doctor` 一键自检；日志用 `feishu-cursor logs -f`。
 
